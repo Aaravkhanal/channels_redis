@@ -107,6 +107,8 @@ class RedisPubSubLoopLayer:
         # Each consumer gets its own *specific* channel, created with the `new_channel()` method.
         # This dict maps `channel_name` to a queue of messages for that channel.
         self.channels = {}
+        self._subscribing = set()
+        self._subscription_lock = asyncio.Lock()
 
         # A channel can subscribe to zero or more groups.
         # This dict maps `group_name` to set of channel names who are subscribed to that group.
@@ -136,9 +138,21 @@ class RedisPubSubLoopLayer:
         return f"{self.prefix}__group__{group}"
 
     async def _subscribe_to_channel(self, channel):
-        self.channels[channel] = asyncio.Queue()
-        shard = self._get_shard(channel)
-        await shard.subscribe(channel)
+        if channel in self.channels and channel not in self._subscribing:
+            return
+        async with self._subscription_lock:
+            if channel in self.channels:
+                return
+            self.channels[channel] = asyncio.Queue()
+            self._subscribing.add(channel)
+            try:
+                shard = self._get_shard(channel)
+                await shard.subscribe(channel)
+            except BaseException:
+                self.channels.pop(channel, None)
+                raise
+            finally:
+                self._subscribing.discard(channel)
 
     extensions = ["groups", "flush"]
 
@@ -168,8 +182,7 @@ class RedisPubSubLoopLayer:
         If more than one coroutine waits on the same channel, a random one
         of the waiting coroutines will get the result.
         """
-        if channel not in self.channels:
-            await self._subscribe_to_channel(channel)
+        await self._subscribe_to_channel(channel)
 
         q = self.channels[channel]
         try:
