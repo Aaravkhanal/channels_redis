@@ -126,8 +126,19 @@ except ImportError as exc:
 else:
 
     class MsgPackSerializer(BaseMessageSerializer):
-        as_bytes = staticmethod(msgpack.packb)
         from_bytes = staticmethod(msgpack.unpackb)
+
+        def as_bytes(self, message, *args, **kwargs):
+            encoded = msgpack.packb(message, *args, **kwargs)
+            # MessagePack can encode map keys that its default decoder rejects.
+            # Report these errors to the sender before publishing the message.
+            try:
+                msgpack.unpackb(encoded)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(
+                    f"Message cannot be decoded with MessagePack: {exc}"
+                ) from exc
+            return encoded
 
 
 class SerializersRegistry:
